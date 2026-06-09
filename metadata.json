@@ -1,0 +1,6 @@
+{
+  "name": "FAS Player",
+  "description": "Premium live TV & movie network player developed by Farabi Ahmed Shakil.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
