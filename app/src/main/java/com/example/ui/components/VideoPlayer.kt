@@ -42,6 +42,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -112,27 +114,11 @@ fun VideoPlayer(
     var showSidebar by remember { mutableStateOf(true) }
     var isZoomMode by remember { mutableStateOf(false) } // Default to Original (Fit-Center)
 
-    // Gesture States
-    var gestureType by remember { mutableStateOf<String?>(null) } // "volume" or "brightness"
-    var gestureValue by remember { mutableFloatStateOf(0f) }
-
     // Custom Pinch-To-Zoom Factor
     var scale by remember { mutableFloatStateOf(1f) }
 
-    // Volume level states
-    var maxVolume by remember { mutableFloatStateOf(15f) }
-    var volumeLevel by remember { mutableFloatStateOf(10f) }
-    var isMuted by remember { mutableStateOf(false) }
-
-    val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
-    
     val haptic = LocalHapticFeedback.current
     
-    // Derived states for performance
-    val playerVolume = remember(volumeLevel, maxVolume, isMuted) {
-        if (isMuted) 0f else (volumeLevel / maxVolume).coerceIn(0f, 1f)
-    }
-
     val playerResizeMode = remember(isFullscreen, isZoomMode) {
         if (isFullscreen) {
             when (isZoomMode) {
@@ -159,19 +145,6 @@ fun VideoPlayer(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        try {
-            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).toFloat()
-            maxVolume = if (maxVol > 0f) maxVol else 15f
-            val currVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
-            volumeLevel = currVol.coerceIn(0f, maxVolume)
-        } catch (e: Exception) {
-            e.printStackTrace()
-            maxVolume = 15f
-            volumeLevel = 10f
         }
     }
 
@@ -278,18 +251,20 @@ fun VideoPlayer(
             
             val mediaSourceFactory = DefaultMediaSourceFactory(httpDataSourceFactory, DefaultExtractorsFactory())
 
+            val audioAttributes = AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build()
+
             val player = ExoPlayer.Builder(context)
                 .setMediaSourceFactory(mediaSourceFactory)
+                .setAudioAttributes(audioAttributes, true)
                 .build().apply {
                     playWhenReady = true
                     repeatMode = Player.REPEAT_MODE_OFF
                     
-                    // Set player volume to current state safely in-app
-                    try {
-                        volume = playerVolume
-                    } catch (e: Exception) {
-                        e.printStackTrace()
-                    }
+                    // Set player volume to max to avoid double attenuation
+                    volume = 1.0f
                     
                     // Build highly compatible MediaItem
                     val mediaItem = MediaItem.Builder()
@@ -324,15 +299,6 @@ fun VideoPlayer(
         }
     }
 
-    // Keep exoPlayer volume in sync with UI slider states safely in-app without global system changes
-    LaunchedEffect(playerVolume, exoPlayer) {
-        try {
-            exoPlayer?.volume = playerVolume
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-    }
-
     DisposableEffect(Unit) {
         onDispose {
             exoPlayer?.let {
@@ -350,6 +316,11 @@ fun VideoPlayer(
             .then(if (isFullscreen) Modifier.fillMaxHeight() else Modifier.aspectRatio(16f / 9f))
             .clip(RoundedCornerShape(if (isFullscreen) 0.dp else 16.dp))
             .background(Color.Black)
+            .pointerInput(Unit) {
+                detectTransformGestures { _, _, zoom, _ ->
+                    scale = (scale * zoom).coerceIn(1f, 4f)
+                }
+            }
     ) {
         // Player Surface layer - Always Background
         AndroidView(
@@ -668,16 +639,6 @@ fun VideoPlayer(
                 )
             }
         }
-
-        // Gesture Overlay (Volume/Brightness)
-        androidx.compose.animation.AnimatedVisibility(
-            visible = gestureType != null,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.Center)
-        ) {
-            GestureIndicator(type = gestureType ?: "", value = gestureValue)
-        }
     }
 }
 
@@ -821,40 +782,4 @@ fun formatMillis(millis: Long): String {
     val hours = (millis / (1000 * 60 * 60))
     return if (hours > 0) String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
     else String.format(Locale.US, "%02d:%02d", minutes, seconds)
-}
-
-@Composable
-fun GestureIndicator(type: String, value: Float) {
-    Surface(
-        color = Color.Black.copy(alpha = 0.65f),
-        shape = RoundedCornerShape(12.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.2f))
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Icon(
-                imageVector = if (type == "volume") Icons.AutoMirrored.Filled.VolumeUp else Icons.Default.Brightness6,
-                contentDescription = null,
-                tint = if (type == "volume") FarabiRed else Color.Yellow,
-                modifier = Modifier.size(36.dp)
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            LinearProgressIndicator(
-                progress = { value },
-                modifier = Modifier.width(100.dp).height(4.dp).clip(CircleShape),
-                color = if (type == "volume") FarabiRed else Color.Yellow,
-                trackColor = Color.White.copy(alpha = 0.2f)
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "${(value * 100).toInt()}%",
-                color = Color.White,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
-            )
-        }
-    }
 }
