@@ -499,13 +499,24 @@ fun SearchBoxField(
                 )
             },
             trailingIcon = {
-                IconButton(onClick = { /* Open Filter */ }) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.MenuOpen,
-                        contentDescription = "Filter",
-                        modifier = Modifier.size(24.dp),
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                    )
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { onQueryChange("") }) {
+                        Icon(
+                            Icons.Default.Clear,
+                            contentDescription = "Clear",
+                            modifier = Modifier.size(24.dp),
+                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
+                    }
+                } else {
+                    IconButton(onClick = { /* Open Filter */ }) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.MenuOpen,
+                            contentDescription = "Filter",
+                            modifier = Modifier.size(24.dp),
+                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
+                    }
                 }
             },
             modifier = Modifier

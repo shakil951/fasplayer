@@ -29,6 +29,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = AppDatabase.getDatabase(application)
     private val repository = AppRepository(db.dao())
+    private val prefs = application.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
 
     val playlists: StateFlow<List<Playlist>> = repository.allPlaylists.map { list ->
         list.sortedByDescending { it.name == "PiratesTV" }
@@ -114,42 +115,44 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val hasIptvOrg = currentPlaylists.any { it.name == "IPTV-Org Global" }
             val hasMovies = currentPlaylists.any { it.name == "Movie & Series" }
             
-            if (currentPlaylists.isEmpty() || !hasPirates || !hasIptvOrg || !hasMovies) {
+            if (!hasPirates || !hasIptvOrg || !hasMovies) {
                 isLoading.value = true
                 loadingMessage.value = "ডিফল্ট প্লেলিস্ট কনফিগার হচ্ছে..."
                 
-                // Clear any existing playlists to ensure we only have the requested ones
-                currentPlaylists.forEach { pl ->
-                    repository.deletePlaylist(pl.id)
+                // Seed only missing requested default online playlists
+                if (!hasPirates) {
+                    repository.importPlaylistFromUrl(
+                        "PiratesTV", 
+                        "https://raw.githubusercontent.com/FunctionError/PiratesTv/main/combined_playlist.m3u", 
+                        true
+                    )
                 }
-                
-                // Seed the 3 requested default online playlists
-                repository.importPlaylistFromUrl(
-                    "PiratesTV", 
-                    "https://raw.githubusercontent.com/FunctionError/PiratesTv/main/combined_playlist.m3u", 
-                    true
-                )
-                repository.importPlaylistFromUrl(
-                    "IPTV-Org Global", 
-                    "https://iptv-org.github.io/iptv/index.m3u", 
-                    false
-                )
-                repository.importPlaylistFromUrl(
-                    "Movie & Series", 
-                    "https://go.skym3u.top/icxh.m3u",
-                    false
-                )
+                if (!hasIptvOrg) {
+                    repository.importPlaylistFromUrl(
+                        "IPTV-Org Global", 
+                        "https://iptv-org.github.io/iptv/index.m3u", 
+                        false
+                    )
+                }
+                if (!hasMovies) {
+                    repository.importPlaylistFromUrl(
+                        "Movie & Series", 
+                        "https://go.skym3u.top/icxh.m3u",
+                        false
+                    )
+                }
                 
                 isLoading.value = false
-                
-                val updatedList = repository.allPlaylists.first()
-                if (updatedList.isNotEmpty()) {
-                    val defaultPl = updatedList.find { it.name == "PiratesTV" } ?: updatedList.first()
-                    selectPlaylist(defaultPl)
-                }
-            } else {
-                val defaultPl = currentPlaylists.find { it.name == "PiratesTV" } ?: currentPlaylists.first()
-                selectPlaylist(defaultPl)
+            }
+
+            // Restore last selected playlist
+            val lastId = prefs.getInt("last_playlist_id", -1)
+            val updatedList = repository.allPlaylists.first()
+            if (updatedList.isNotEmpty()) {
+                val toSelect = updatedList.find { it.id == lastId } 
+                    ?: updatedList.find { it.name == "PiratesTV" } 
+                    ?: updatedList.first()
+                selectPlaylist(toSelect)
             }
         }
     }
@@ -222,7 +225,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             else -> channels
         }
 
-        if (group != "all" && tab != "history" && tab != "fav") {
+        // Apply group filter ONLY if not searching or if search returns nothing in that group
+        // But better UX is: search should look into the whole playlist if query is present
+        if (query.isBlank() && group != "all" && tab != "history" && tab != "fav") {
             list = list.filter { it.groupTitle == group }
         }
 
@@ -242,6 +247,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectPlaylist(playlist: Playlist) {
         selectedPlaylist.value = playlist
+        prefs.edit().putInt("last_playlist_id", playlist.id).apply()
         activeGroup.value = "all"
         activeTab.value = "all"
         viewModelScope.launch {

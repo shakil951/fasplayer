@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,9 +72,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import android.view.WindowManager
 import java.util.Locale
 
-@OptIn(UnstableApi::class)
+@OptIn(UnstableApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun VideoPlayer(
     channel: Channel?,
@@ -133,7 +135,10 @@ fun VideoPlayer(
 
     val playerResizeMode = remember(isFullscreen, isZoomMode) {
         if (isFullscreen) {
-            if (isZoomMode) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+            when (isZoomMode) {
+                true -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+            }
         } else AspectRatioFrameLayout.RESIZE_MODE_FIT
     }
 
@@ -201,10 +206,16 @@ fun VideoPlayer(
             
             if (isFullscreen) {
                 act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    window.attributes.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
                 controller.hide(WindowInsetsCompat.Type.systemBars())
                 controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             } else {
                 act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    window.attributes.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                }
                 controller.show(WindowInsetsCompat.Type.systemBars())
             }
         }
@@ -339,299 +350,319 @@ fun VideoPlayer(
             .then(if (isFullscreen) Modifier.fillMaxHeight() else Modifier.aspectRatio(16f / 9f))
             .clip(RoundedCornerShape(if (isFullscreen) 0.dp else 16.dp))
             .background(Color.Black)
-            .pointerInput(Unit) {
-                detectTransformGestures { _, _, zoom, _ ->
-                    scale = (scale * zoom).coerceIn(1f, 4f)
+    ) {
+        // Player Surface layer - Always Background
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    useController = false
+                    resizeMode = playerResizeMode
+                    keepScreenOn = true
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
                 }
+            },
+            update = { playerView ->
+                if (playerView.player != exoPlayer) {
+                    playerView.player = exoPlayer
+                }
+                if (playerView.resizeMode != playerResizeMode) {
+                    playerView.resizeMode = playerResizeMode
+                }
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(
+                    scaleX = scale,
+                    scaleY = scale
+                )
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {
+                    if (!isLocked) showControls = !showControls
+                    else if (!showControls) showControls = true
+                }
+        )
+
+        // Gestures / Double Tap seek areas
+        if (!isLocked && !showSidebar) {
+            SeekGestureAreas(exoPlayer = exoPlayer, onToggleControls = { showControls = !showControls })
+        }
+
+        // Loading and Buffering Spinner
+        if (isBuffering || playbackState == Player.STATE_BUFFERING) {
+            Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.2f)), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = FarabiRed, strokeWidth = 3.dp, modifier = Modifier.size(48.dp))
             }
-            .pointerInput(Unit) {
-                detectDragGestures(
-                    onDragStart = { offset ->
-                        if (!isLocked) {
-                            val isRightSide = offset.x > (size.width / 2)
-                            gestureType = if (isRightSide) "volume" else "brightness"
-                            gestureValue = if (isRightSide) volumeLevel / maxVolume else {
-                                activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0 } ?: 0.5f
-                            }
+        }
+
+        // Error Handlers Overlay
+        if (playerError != null) {
+            PlayerErrorOverlay(error = playerError) {
+                playerError = null
+                exoPlayer?.let { it.prepare(); it.play() }
+            }
+        }
+
+        // Custom Classic MX Pro Styled Controls
+        if (showControls) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.4f))
+            ) {
+                // Top control bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isLocked) {
+                        Spacer(modifier = Modifier.weight(1f))
+                        IconButton(
+                            onClick = { isLocked = false },
+                            modifier = Modifier.background(Color.Black.copy(alpha = 0.6f), CircleShape).size(42.dp)
+                        ) {
+                            Icon(Icons.Default.LockOpen, null, tint = Color.White, modifier = Modifier.size(24.dp))
                         }
-                    },
-                    onDrag = { _, dragAmount ->
-                        if (!isLocked && (gestureType != null)) {
-                            val sensitivity = 0.005f
-                            gestureValue = (gestureValue - dragAmount.y * sensitivity).coerceIn(0f, 1f)
-                            
-                            if (gestureType == "volume") {
-                                volumeLevel = gestureValue * maxVolume
-                            } else {
-                                activity?.window?.let { window ->
-                                    val lp = window.attributes
-                                    lp.screenBrightness = gestureValue
-                                    window.attributes = lp
+                        Spacer(modifier = Modifier.weight(1f))
+                    } else {
+                        // Channel Logo Box
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(CoralRed),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("F", color = Color.White, fontWeight = FontWeight.Black, fontSize = 20.sp)
+                        }
+                        
+                        Spacer(modifier = Modifier.width(12.dp))
+
+                        Text(
+                            text = channel.name,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (isFullscreen) {
+                                Button(
+                                    onClick = { isZoomMode = !isZoomMode },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(34.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color.Black.copy(alpha = 0.5f)),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Icon(if (isZoomMode) Icons.Default.FullscreenExit else Icons.Default.AspectRatio, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(if (isZoomMode) "Fit" else "Zoom", color = Color.White, fontSize = 12.sp)
+                                }
+
+                                Button(
+                                    onClick = { showSidebar = !showSidebar },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(34.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color.Black.copy(alpha = 0.5f)),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.List, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("List", color = Color.White, fontSize = 12.sp)
                                 }
                             }
-                        }
-                    },
-                    onDragEnd = { gestureType = null },
-                    onDragCancel = { gestureType = null }
-                )
-            }
-    ) {
-        Row(modifier = Modifier.fillMaxSize()) {
-            Box(modifier = Modifier.weight(1f)) {
-                // Player Surface layer
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            useController = false
-                            resizeMode = playerResizeMode
-                            layoutParams = FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                        }
-                    },
-                    update = { playerView ->
-                        if (playerView.player != exoPlayer) {
-                            playerView.player = exoPlayer
-                        }
-                        if (playerView.resizeMode != playerResizeMode) {
-                            playerView.resizeMode = playerResizeMode
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer(
-                            scaleX = scale,
-                            scaleY = scale
-                        )
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {
-                            if (!isLocked) showControls = !showControls
-                            else if (!showControls) showControls = true
-                        }
-                )
 
-                // Gestures / Double Tap seek areas
-                if (!isLocked && !showSidebar) {
-                    SeekGestureAreas(exoPlayer = exoPlayer, onToggleControls = { showControls = !showControls })
-                }
-
-                // Loading and Buffering Spinner
-                if (isBuffering || playbackState == Player.STATE_BUFFERING) {
-                    Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.2f)), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = FarabiRed, strokeWidth = 3.dp, modifier = Modifier.size(48.dp))
+                            Button(
+                                onClick = { isLocked = true },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                modifier = Modifier.height(34.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color.Black.copy(alpha = 0.5f)),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Default.Lock, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Lock", color = Color.White, fontSize = 12.sp)
+                            }
+                            
+                            Button(
+                                onClick = { toggleFullscreen() },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                modifier = Modifier.height(34.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color.Black.copy(alpha = 0.5f)),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.OpenInFull,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (isFullscreen) "Exit" else "Full", color = Color.White, fontSize = 12.sp)
+                            }
+                        }
                     }
                 }
 
-                // Error Handlers Overlay
-                if (playerError != null) {
-                    PlayerErrorOverlay(error = playerError) {
-                        playerError = null
-                        exoPlayer?.let { it.prepare(); it.play() }
-                    }
-                }
-
-                // Custom Classic MX Pro Styled Controls
-                if (showControls) {
-                    Box(
+                if (!isLocked) {
+                    // Bottom Control Hub
+                    Column(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.4f))
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = if (isFullscreen) 24.dp else 8.dp)
                     ) {
-                        // Top control bar
+                        // Progress Info Row
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .align(Alignment.TopCenter)
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (isLocked) {
-                                Spacer(modifier = Modifier.weight(1f))
-                                IconButton(
-                                    onClick = { isLocked = false },
-                                    modifier = Modifier.background(Color.Black.copy(alpha = 0.6f), CircleShape).size(42.dp)
-                                ) {
-                                    Icon(Icons.Default.LockOpen, null, tint = Color.White, modifier = Modifier.size(24.dp))
-                                }
-                                Spacer(modifier = Modifier.weight(1f))
-                            } else {
-                                // Channel Logo Box
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(CoralRed),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text("F", color = Color.White, fontWeight = FontWeight.Black, fontSize = 20.sp)
-                                }
-                                
-                                Spacer(modifier = Modifier.width(12.dp))
-
-                                Text(
-                                    text = channel.name,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 16.sp,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = { isLocked = true },
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(34.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = Color.Black.copy(alpha = 0.5f)),
-                                        shape = RoundedCornerShape(10.dp)
-                                    ) {
-                                        Icon(Icons.Default.Lock, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Lock", color = Color.White, fontSize = 12.sp)
-                                    }
-                                    
-                                    Button(
-                                        onClick = { toggleFullscreen() },
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(34.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = Color.Black.copy(alpha = 0.5f)),
-                                        shape = RoundedCornerShape(10.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.OpenInFull,
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(if (isFullscreen) "Exit" else "Full", color = Color.White, fontSize = 12.sp)
-                                    }
+                            val timeFormatter = remember { java.text.SimpleDateFormat("hh:mm:ss a", Locale.getDefault()) }
+                            var currentTime by remember { mutableStateOf("") }
+                            LaunchedEffect(Unit) {
+                                while (true) {
+                                    currentTime = timeFormatter.format(java.util.Date())
+                                    delay(1000)
                                 }
                             }
+                            
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.AccessTime, null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(currentTime, color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                            }
+
+                            Text(
+                                text = "${formatMillis(currentPosition)} / ${formatMillis(totalDuration)}",
+                                color = Color.White.copy(alpha = 0.7f),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
 
-                        if (!isLocked) {
-                            // Bottom Control Hub
-                            Column(
+                        // Custom Ultra-Thin Seekbar
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(32.dp)
+                                .padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            // The Thin Line (Background)
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .align(Alignment.BottomCenter)
-                                    .padding(bottom = if (isFullscreen) 24.dp else 8.dp)
+                                    .height(2.dp)
+                                    .background(Color.White.copy(alpha = 0.2f), CircleShape)
+                            )
+                            
+                            // The Active Line
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(if (totalDuration > 0) currentPosition.toFloat() / totalDuration else 0f)
+                                    .height(2.dp)
+                                    .align(Alignment.CenterStart)
+                                    .background(CoralRed, CircleShape)
+                            )
+
+                            // The Slider (Transparent except for thumb)
+                            Slider(
+                                value = sliderProgress,
+                                onValueChange = { 
+                                    currentPosition = it.toLong()
+                                    exoPlayer?.seekTo(currentPosition) 
+                                },
+                                valueRange = sliderRange,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = CoralRed,
+                                    activeTrackColor = Color.Transparent,
+                                    inactiveTrackColor = Color.Transparent
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // Playback Controls Row
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceEvenly
+                        ) {
+                            ControlIconWithLabel(
+                                icon = Icons.Default.Replay10,
+                                label = "10s",
+                                onClick = { exoPlayer?.let { it.seekTo((it.currentPosition - 10000).coerceAtLeast(0)) } }
+                            )
+
+                            ControlIconWithLabel(
+                                icon = Icons.Default.SkipPrevious,
+                                label = "Prev",
+                                onClick = onPrev
+                            )
+
+                            // Center Play/Pause
+                            Surface(
+                                onClick = { 
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    exoPlayer?.let { if (it.isPlaying) it.pause() else it.play() } 
+                                },
+                                modifier = Modifier.size(64.dp),
+                                shape = CircleShape,
+                                color = CoralRed
                             ) {
-                                // Progress Info Row
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    val timeFormatter = remember { java.text.SimpleDateFormat("hh:mm:ss a", Locale.getDefault()) }
-                                    var currentTime by remember { mutableStateOf("") }
-                                    LaunchedEffect(Unit) {
-                                        while (true) {
-                                            currentTime = timeFormatter.format(java.util.Date())
-                                            delay(1000)
-                                        }
-                                    }
-                                    
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Default.AccessTime, null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(14.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(currentTime, color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                                    }
-
-                                    Text(
-                                        text = "${formatMillis(currentPosition)} / ${formatMillis(totalDuration)}",
-                                        color = Color.White.copy(alpha = 0.7f),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
-
-                                // Custom Styled Slider
-                                Slider(
-                                    value = sliderProgress,
-                                    onValueChange = { 
-                                        currentPosition = it.toLong()
-                                        exoPlayer?.seekTo(currentPosition) 
-                                    },
-                                    valueRange = sliderRange,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = Color.White,
-                                        activeTrackColor = CoralRed,
-                                        inactiveTrackColor = Color.White.copy(alpha = 0.3f)
-                                    ),
-                                    modifier = Modifier.fillMaxWidth().height(24.dp).padding(horizontal = 8.dp)
-                                )
-
-                                Spacer(modifier = Modifier.height(12.dp))
-
-                                // Playback Controls Row
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceEvenly
-                                ) {
-                                    ControlIconWithLabel(
-                                        icon = Icons.Default.Replay10,
-                                        label = "10s",
-                                        onClick = { exoPlayer?.let { it.seekTo((it.currentPosition - 10000).coerceAtLeast(0)) } }
-                                    )
-
-                                    ControlIconWithLabel(
-                                        icon = Icons.Default.SkipPrevious,
-                                        label = "Prev",
-                                        onClick = onPrev
-                                    )
-
-                                    // Center Play/Pause
-                                    Surface(
-                                        onClick = { 
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            exoPlayer?.let { if (it.isPlaying) it.pause() else it.play() } 
-                                        },
-                                        modifier = Modifier.size(64.dp),
-                                        shape = CircleShape,
-                                        color = CoralRed
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                                null,
-                                                tint = Color.White,
-                                                modifier = Modifier.size(36.dp)
-                                            )
-                                        }
-                                    }
-
-                                    ControlIconWithLabel(
-                                        icon = Icons.Default.SkipNext,
-                                        label = "Next",
-                                        onClick = onNext
-                                    )
-
-                                    ControlIconWithLabel(
-                                        icon = Icons.Default.Forward10,
-                                        label = "10s",
-                                        onClick = { exoPlayer?.let { it.seekTo(it.currentPosition + 10000) } }
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(36.dp)
                                     )
                                 }
                             }
+
+                            ControlIconWithLabel(
+                                icon = Icons.Default.SkipNext,
+                                label = "Next",
+                                onClick = onNext
+                            )
+
+                            ControlIconWithLabel(
+                                icon = Icons.Default.Forward10,
+                                label = "10s",
+                                onClick = { exoPlayer?.let { it.seekTo(it.currentPosition + 10000) } }
+                            )
                         }
                     }
                 }
             }
-            
-            // Sidebar for landscape mode
-            if (showSidebar && isFullscreen) {
+        }
+
+        // Sidebar Overlay for landscape mode
+        if (showSidebar && isFullscreen) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .align(Alignment.CenterEnd)
+                    .width(300.dp)
+            ) {
                 PlayerSidebar(
                     channel = channel,
                     channels = channels,
                     favorites = favorites,
-                    onChannelSelect = { onChannelSelect(it); showSidebar = false },
+                    onChannelSelect = { onChannelSelect(it) },
                     onToggleFav = onToggleFav,
                     onClose = { showSidebar = false }
                 )
